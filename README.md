@@ -167,19 +167,9 @@ uvicorn src.main:app --reload
 
 Нова міграція після зміни моделей: `alembic revision --autogenerate -m "опис"`.
 
-## Тести
 
 ```
-poetry run pytest                                       # усі тести
-poetry run pytest --cov=src --cov-report=term-missing   # із покриттям
-poetry run black --check .
-poetry run flake8 .
-poetry run mypy src
-```
 
-Тести використовують окрему базу в пам'яті (SQLite), підміняють Stripe й пошту та не потребують запущених
-сервісів: ані Docker, ані Redis. Є три рівні: `tests/unit` (перевірки пароля, JWT, дат), `tests/integration`
-(ендпоінти разом із базою) і `tests/functional` (наскрізний сценарій від реєстрації до оплаченого фільму).
 
 ## CI/CD
 
