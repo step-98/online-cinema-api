@@ -202,12 +202,3 @@ and MinIO ports to the internet.
 - The cart is emptied only after the payment succeeds (the Stripe webhook removes the paid movies), as in the
   assignment. Until then it still lists the movies of a pending order, and the pending-order check prevents ordering
   them twice.
-
-## Limitations
-
-- Not implemented: a user profile with avatar upload (MinIO runs in Compose, but the code does not use it yet) and
-  region-locked movies.
-- There is no frontend: the links in e-mails point to `ACTIVATION_URL` and `PASSWORD_RESET_URL` with the parameters
-  `?email=...&token=...`. The token from the link is passed to `POST /accounts/activate/` and
-  `POST /accounts/password-reset/complete/`.
-- MailHog only catches e-mails, and refunds are issued by a moderator, not by the user.
