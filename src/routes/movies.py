@@ -301,36 +301,49 @@ async def update_movie(
     "/{movie_id}/",
     response_model=MessageResponseSchema,
     summary="Delete Movie",
-    description="Moderators and admins only. A movie that someone has purchased cannot be "
-    "deleted. Likes, ratings, comments, favorites and cart entries are removed with it; "
+    description="Moderators and admins only. A movie that is part of any order (paid, pending or canceled) "
+    "cannot be deleted. Likes, ratings, comments, favorites and cart entries are removed with it; "
     "the response tells how many carts it was in.",
     dependencies=[moderator_only],
     responses={
         403: {"description": "Not enough permissions."},
         404: {"description": "Movie not found."},
-        409: {"description": "The movie has been purchased and cannot be deleted."},
+        409: {"description": "The movie is part of an order and cannot be deleted."},
     },
 )
 async def delete_movie(movie_id: int, db: AsyncSession = Depends(get_db)) -> MessageResponseSchema:
     await _ensure_movie_exists(db, movie_id)
 
-    purchased = await db.scalar(
-        select(OrderItemModel.id)
-        .join(OrderModel, OrderModel.id == OrderItemModel.order_id)
-        .where(OrderItemModel.movie_id == movie_id, OrderModel.status == OrderStatusEnum.PAID)
-        .limit(1)
+    order_statuses = set(
+        await db.scalars(
+            select(OrderModel.status)
+            .join(OrderItemModel, OrderItemModel.order_id == OrderModel.id)
+            .where(OrderItemModel.movie_id == movie_id)
+        )
     )
-    if purchased is not None:
+    if OrderStatusEnum.PAID in order_statuses:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             detail="The movie has been purchased by at least one user and cannot be deleted.",
+        )
+    if order_statuses:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="The movie is part of an existing order (pending or canceled) and cannot be deleted.",
         )
 
     in_carts = await db.scalar(
         select(func.count()).select_from(CartItemModel).where(CartItemModel.movie_id == movie_id)
     )
-    await db.execute(delete(MovieModel).where(MovieModel.id == movie_id))
-    await db.commit()
+    try:
+        await db.execute(delete(MovieModel).where(MovieModel.id == movie_id))
+        await db.commit()
+    except IntegrityError as error:
+        await db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="The movie is part of an existing order and cannot be deleted.",
+        ) from error
 
     message = "Movie deleted successfully."
     if in_carts:

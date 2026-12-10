@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-
+from sqlalchemy.exc import SQLAlchemyError
 from src.config import Settings, get_settings
 from src.database import get_db
 from src.models.accounts import UserGroupEnum, UserModel
@@ -59,6 +59,7 @@ async def _create_refund(settings: Settings, payment_intent_id: str):
         stripe.Refund.create,
         api_key=settings.STRIPE_SECRET_KEY,
         payment_intent=payment_intent_id,
+        idempotency_key=f"refund-{payment_intent_id}",
     )
 
 
@@ -290,15 +291,25 @@ async def refund_payment(
     try:
         await _create_refund(settings, payment.external_payment_id)
     except stripe.StripeError as error:
-        logger.error("Stripe refund failed for payment %s: %s", payment.id, error)
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY,
-            detail="The payment service is unavailable. Please try again later.",
-        ) from error
+        if getattr(error, "code", None) != "charge_already_refunded":
+            logger.error("Stripe refund failed for payment %s: %s", payment.id, error)
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                detail="The payment service is unavailable. Please try again later.",
+            ) from error
 
     payment.status = PaymentStatusEnum.REFUNDED
     order = await db.get(OrderModel, payment.order_id)
     if order is not None:
         order.status = OrderStatusEnum.CANCELED
-    await db.commit()
+    try:
+        await db.commit()
+    except SQLAlchemyError as error:
+        await db.rollback()
+        logger.error("Payment %s was refunded in Stripe but the refund could not be recorded: %s", payment_id, error)
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The refund was issued in Stripe but could not be recorded. "
+            "Repeat the request to finish recording it.",
+        ) from error
     return payment
