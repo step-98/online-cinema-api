@@ -1,193 +1,213 @@
 # Online Cinema
 
-Бекенд онлайн-кінотеатру на FastAPI: реєстрація з активацією через пошту, JWT-авторизація, каталог фільмів із
-пошуком і фільтрами, кошик, замовлення та оплата через Stripe.
+Backend for an online cinema built with FastAPI: sign-up with e-mail activation, JWT authorization, a movie catalog
+with search and filters, a cart, orders and payments through Stripe.
 
-## Можливості
+## Features
 
-- **Акаунти.** Реєстрація, лист із посиланням активації, повторне надсилання токена, вхід (пара JWT: access і
-  refresh), оновлення токена, вихід (refresh-токен відкликається), зміна пароля, скидання забутого пароля через пошту.
-  Три ролі: користувач, модератор, адміністратор (кожна наступна успадковує права попередньої).
-- **Каталог.** Пагінація, фільтри (рік, рейтинг IMDb, жанр), сортування (ціна, рік виходу, популярність), пошук за
-  назвою, описом, актором і режисером. Лайки й дизлайки, оцінки 1–10, улюблені (із тими самими фільтрами),
-  коментарі з відповідями, лайки коментарів, сповіщення про відповіді й лайки, список жанрів із кількістю фільмів.
-- **Модератор.** Створення, зміна й видалення фільмів, керування жанрами й акторами. Фільм, який хтось купив,
-  видалити не можна.
-- **Кошик і замовлення.** Куплений фільм не можна додати в кошик чи замовити вдруге. Ціна фіксується на момент
-  замовлення. Скасувати можна лише замовлення, яке ще не оплачене.
-- **Платежі.** Stripe Checkout, підтвердження оплати через вебхук (з перевіркою підпису), історія платежів,
-  повернення коштів модератором, лист із підтвердженням оплати.
-- **Фонові задачі.** Celery з Redis: відправка листів і періодичне видалення прострочених токенів активації (`celery-beat`).
-- **Документація API.** Swagger UI, ReDoc і схема OpenAPI доступні лише авторизованим користувачам.
+- **Accounts.** Registration, an activation e-mail with a link, resending the activation token, login (a pair of
+  JWTs: access and refresh), token refresh, logout (the refresh token is revoked), password change, and password
+  reset by e-mail. Three roles: user, moderator and admin (each role inherits the rights of the previous one).
+- **Catalog.** Pagination, filters (year, IMDb rating, genre), sorting (price, release year, popularity), and search by
+  title, description, actor and director. Likes and dislikes, ratings from 1 to 10, favorites (with the same filters),
+  comments with replies, comment likes, notifications about replies and likes, and a list of genres with movie counts.
+- **Moderator.** Create, update and delete movies; manage genres and stars. A movie that someone has purchased cannot
+  be deleted.
+- **Cart and orders.** A purchased movie cannot be added to the cart or ordered again. The price is fixed when the
+  order is placed. Only an unpaid order can be canceled.
+- **Payments.** Stripe Checkout, payment confirmation through a webhook (the signature is verified), payment history,
+  refunds by a moderator, and a confirmation e-mail.
+- **Background jobs.** Celery with Redis: sending e-mails and hourly removal of expired activation tokens
+  (`celery-beat`).
+- **API documentation.** Swagger UI, ReDoc and the OpenAPI schema are available only to authorized users.
 
-## Стек
+## Tech stack
 
-Python 3.12, FastAPI, SQLAlchemy 2 (async) з asyncpg, PostgreSQL 16, Alembic, Celery + Redis, Stripe,
-Poetry, Docker Compose, pytest, black, flake8, mypy, GitHub Actions. Для розробки в Compose також є MailHog
-(перехоплює листи) і MinIO (S3-сховище).
+Python 3.12, FastAPI, SQLAlchemy 2 (async) with asyncpg, PostgreSQL 16, Alembic, Celery + Redis, Stripe, Poetry,
+Docker Compose, black, flake8, mypy and GitHub Actions. Compose also starts MailHog (catches e-mails) and
+MinIO (S3 storage) for development.
 
-## Швидкий старт (Docker)
+## Quick start (Docker)
 
-Потрібен запущений Docker Desktop.
+Docker Desktop must be running.
 
-1. Скопіюй `.env.example` у `.env` і заповни обов'язкові значення (див. «Змінні оточення»). Ключі JWT згенеруй двічі:
+1. Copy `.env.example` to `.env` and fill in the required values (see "Environment variables"). Generate the two JWT
+   keys by running this twice:
    ```
    python -c "import secrets; print(secrets.token_urlsafe(48))"
    ```
-2. Запусти все однією командою:
+2. Start everything with one command:
    ```
    docker compose up --build
    ```
-   Контейнер `web` сам застосує міграції, створить групи користувачів і запустить сервер.
-3. Створи демонстраційні акаунти й каталог:
+   The `web` container applies the migrations, creates the user groups and starts the server.
+3. Create the demo accounts and the demo catalog:
    ```
    docker compose exec web python -m src.test_fixture
    ```
-4. Відкрий http://localhost:8000/docs і увійди демо-акаунтом із таблиці нижче.
+4. Open http://localhost:8000/docs and sign in with a demo account from the table below.
 
-| Що | Адреса |
+| What | Address |
 |---|---|
-| API і документація | http://localhost:8000/docs |
+| API and documentation | http://localhost:8000/docs |
 | ReDoc | http://localhost:8000/redoc |
-| Пошта для розробки (MailHog) | http://localhost:8025 |
-| Консоль MinIO | http://localhost:9001 |
+| Development mail (MailHog) | http://localhost:8025 |
+| MinIO console | http://localhost:9001 |
 
-### Вхід у документацію
+### Signing in to the documentation
 
-Документація закрита за вимогою завдання: браузер запитає **пошту й пароль** зареєстрованого активного користувача.
-Щоб виконувати захищені запити зі Swagger UI, викличи `POST /accounts/login/`, натисни **Authorize** і встав
-`access_token`. Якщо замість вікна входу видно лише `{"detail":"Not authenticated"}`, онови сторінку або відкрий
-адресу в приватному вікні: браузер запам'ятовує скасований вхід.
+The documentation is protected on purpose, as the assignment requires: the browser asks for the **e-mail and
+password** of a registered, active user. To run protected requests from Swagger UI, call `POST /accounts/login/`,
+click **Authorize** and paste the `access_token`. If you see only `{"detail":"Not authenticated"}` instead of a login
+window, refresh the page or open it in a private window: browsers remember a canceled login.
 
-## Демонстраційні дані
+## Demo data
 
-Скрипт `src/test_fixture.py` створює три активні акаунти (по одному на роль) і каталог із 10 фільмів із жанрами,
-акторами й режисерами. Назви, роки, тривалість і режисери справжні, а оцінки, кількість голосів і ціни умовні.
+The script `src/test_fixture.py` creates three active accounts (one per role) and a catalog of 10 movies with genres,
+stars and directors. Titles, years, runtimes and directors are real; ratings, vote counts and prices are illustrative.
 
-| Роль | Пошта | Пароль |
+| Role | E-mail | Password |
 |---|---|---|
-| Користувач | demo.user@example.com | Demo1234! |
-| Модератор | demo.moderator@example.com | Demo1234! |
-| Адміністратор | demo.admin@example.com | Demo1234! |
+| User | demo.user@example.com | Demo1234! |
+| Moderator | demo.moderator@example.com | Demo1234! |
+| Admin | demo.admin@example.com | Demo1234! |
 
-- Без параметрів скрипт створює все (разом із групами користувачів). З `--groups-only` він створює лише групи,
-  без яких не можна реєструвати людей: так його запускає контейнер `web` під час старту.
-- Без Docker: `poetry run alembic upgrade head`, потім `poetry run python -m src.test_fixture`.
-- Власний пароль: `docker compose exec -e DEMO_PASSWORD='MyStr0ng!Pass' web python -m src.test_fixture`
-  (від 8 символів, велика й мала літери, цифра, спецсимвол із `@ $ ! % * ? & #`).
-- Повторний запуск безпечний: дублів не буде, пароль ставиться заново, наявні фільми не змінюються.
-  Почати з чистої бази: `docker compose down -v` (видаляє **всі** дані), потім `docker compose up --build`.
+- Without options the script creates everything (including the user groups). With `--groups-only` it creates only the
+  user groups, which the app needs to register anyone: this is how the `web` container runs it on start.
+- Without Docker: `poetry run alembic upgrade head`, then `poetry run python -m src.test_fixture`.
+- Custom password: `docker compose exec -e DEMO_PASSWORD='MyStr0ng!Pass' web python -m src.test_fixture`
+  (at least 8 characters, upper and lower case, a digit and a special character from `@ $ ! % * ? & #`).
+- Running it again is safe: nothing is duplicated, the password is set again, and existing movies are left unchanged.
+  To start from an empty database run `docker compose down -v` (this deletes **all** data), then
+  `docker compose up --build`.
 
 <details>
-<summary>Що спробувати на демо-каталозі (запити до <code>GET /movies/</code>)</summary>
+<summary>What to try on the demo catalog (<code>GET /movies/</code>)</summary>
 
-| Запит | Що має вийти |
+| Query | Expected result |
 |---|---|
-| `year=1994` | 3 фільми: The Shawshank Redemption, Pulp Fiction, Forrest Gump |
-| `q=pacino` | 2 фільми (пошук за актором): The Godfather, Heat |
-| `q=nolan` | 2 фільми (пошук за режисером): The Dark Knight, Inception |
-| `imdb_min=9` | 3 фільми: The Shawshank Redemption, The Godfather, The Dark Knight |
-| `sort_by=price&order=desc` | першим Inception (12.99), потім The Dark Knight (11.99) |
-| `GET /genres/` | жанри з кількістю фільмів: Drama (6), Crime (4), Action (3) та інші |
+| `year=1994` | 3 movies: The Shawshank Redemption, Pulp Fiction, Forrest Gump |
+| `q=pacino` | 2 movies (search by actor): The Godfather, Heat |
+| `q=nolan` | 2 movies (search by director): The Dark Knight, Inception |
+| `imdb_min=9` | 3 movies: The Shawshank Redemption, The Godfather, The Dark Knight |
+| `sort_by=price&order=desc` | Inception (12.99) first, then The Dark Knight (11.99) |
+| `GET /genres/` | genres with movie counts: Drama (6), Crime (4), Action (3) and others |
 
 </details>
 
-Решту функцій (лайки, оцінки, улюблені, коментарі, кошик, замовлення, оплата) перевіряє той, хто тестує, від імені
-демонстраційного користувача.
+The remaining features (likes, ratings, favorites, comments, cart, orders, payment) are for the reviewer to try as
+the demo user.
 
-## Перевірка оплати (Stripe, тестовий режим)
+## Stripe test mode
 
-1. У `.env` вкажи тестовий `STRIPE_SECRET_KEY`.
-2. `stripe listen --forward-to localhost:8000/payments/webhook/`: команда виведе `whsec_...`, це значення для
-   `STRIPE_WEBHOOK_SECRET`. Після зміни `.env` перезапусти контейнери.
-3. Створи замовлення, викличи `POST /payments/orders/{order_id}/checkout/` і відкрий отриманий `checkout_url`.
-4. Оплати карткою `4242 4242 4242 4242` (будь-яка майбутня дата й CVC): замовлення стане `paid`.
+1. Put a test `STRIPE_SECRET_KEY` into `.env`.
+2. Run `stripe listen --forward-to localhost:8000/payments/webhook/`. It prints a `whsec_...` value: use it as
+   `STRIPE_WEBHOOK_SECRET` and restart the containers after changing `.env`.
+3. Create an order, call `POST /payments/orders/{order_id}/checkout/` and open the returned `checkout_url`.
+4. Pay with the card `4242 4242 4242 4242` (any future date and any CVC). The order becomes `paid`.
 
-## Змінні оточення
+## Environment variables
 
-Приклад лежить у `.env.example`. Без цих значень застосунок не запуститься:
+An example is in `.env.example`. The app does not start without these values:
 
-| Змінна | Призначення |
+| Variable | Purpose |
 |---|---|
-| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | база даних для Docker Compose |
-| `DATABASE_URL` | рядок підключення (`postgresql+asyncpg://...`); у Docker підставляється автоматично, потрібен лише для запуску без Docker |
-| `SECRET_KEY_ACCESS`, `SECRET_KEY_REFRESH` | ключі підпису токенів (різні, від 32 символів) |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | ключі Stripe (щоб не перевіряти оплату, підійде будь-яке значення-заглушка) |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | database credentials for Docker Compose |
+| `DATABASE_URL` | connection string (`postgresql+asyncpg://...`); filled in automatically in Docker, needed only without Docker |
+| `SECRET_KEY_ACCESS`, `SECRET_KEY_REFRESH` | token signing keys (different from each other, at least 32 characters) |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe keys (any placeholder works if you do not try payments) |
 
-Решта змінних має значення за замовчуванням (терміни життя токенів, валюта, адреси Redis і пошти, посилання з листів
-тощо). Повний перелік у `src/config.py`.
+All other variables have defaults (token lifetimes, currency, Redis and mail addresses, links used in e-mails and so
+on). The full list is in `src/config.py`.
 
 ## API
 
-Повний список запитів із прикладами відкривається в Swagger UI (`/docs`) після входу. Групи ендпоінтів:
+The full list of requests with examples is in Swagger UI (`/docs`) after signing in. Endpoint groups:
 
-| Префікс | Що вміє |
+| Prefix | What it does |
 |---|---|
-| `/accounts` | реєстрація, активація (і повторна), вхід, оновлення токена, вихід, зміна й скидання пароля |
-| `/admin` | зміна групи користувача, ручна активація (адміністратор) |
-| `/movies` | каталог (`page`, `per_page`, `year`, `imdb_min`, `genre_id`, `q`, `sort_by`, `order`), деталі, лайки, оцінки, улюблені, коментарі; створення, зміна й видалення (модератор) |
-| `/genres`, `/stars` | списки (жанри з кількістю фільмів); створення, перейменування, видалення (модератор) |
-| `/comments`, `/notifications` | лайки коментарів, сповіщення про відповіді й лайки |
-| `/cart` | кошик; кошик будь-якого користувача (модератор) |
-| `/orders` | замовлення з кошика, скасування; усі замовлення з фільтрами (модератор) |
-| `/payments` | оплата через Stripe Checkout, вебхук, історія платежів; усі платежі й повернення коштів (модератор) |
+| `/accounts` | registration, activation (and resending it), login, token refresh, logout, password change and reset |
+| `/admin` | change a user's group, manual activation (admin) |
+| `/movies` | catalog (`page`, `per_page`, `year`, `imdb_min`, `genre_id`, `q`, `sort_by`, `order`), details, likes, ratings, favorites, comments; create, update and delete (moderator) |
+| `/genres`, `/stars` | lists (genres come with movie counts); create, rename, delete (moderator) |
+| `/comments`, `/notifications` | comment likes, notifications about replies and likes |
+| `/cart` | the cart; any user's cart (moderator) |
+| `/orders` | place an order from the cart, cancel it; all orders with filters (moderator) |
+| `/payments` | pay with Stripe Checkout, webhook, payment history; all payments and refunds (moderator) |
 
-## Структура проєкту
+## Project structure
 
 ```
 .
-├── .github/workflows/ci.yml   конвеєр CI/CD
-├── alembic/                   міграції бази даних
+├── .github/workflows/ci.yml   CI/CD pipeline
+├── alembic/                   database migrations
 ├── src/
-│   ├── main.py                застосунок і підключення роутів
-│   ├── config.py              налаштування з .env
-│   ├── database.py            підключення до бази
-│   ├── celery_app.py, tasks.py   Celery: листи й періодичне очищення
-│   ├── test_fixture.py        початкові дані: групи користувачів, демо-акаунти й каталог
-│   ├── models/                моделі бази даних
-│   ├── schemas/               схеми запитів і відповідей
-│   ├── routes/                ендпоінти
-│   ├── security/              JWT, паролі, перевірка прав
-│   ├── notifications/         відправка листів
-│   └── utils/
-├── tests/                     unit, integration, functional
-├── Dockerfile, docker-compose.yml
+│   ├── main.py                application and router wiring
+│   ├── config.py              settings from .env
+│   ├── database.py            database connection
+│   ├── dates.py               UTC date helper
+│   ├── exceptions.py          domain errors
+│   ├── celery_app.py, tasks.py   Celery: e-mails and periodic cleanup
+│   ├── test_fixture.py        initial data: user groups, demo accounts, demo catalog
+│   ├── models/                database models
+│   ├── schemas/               request and response schemas
+│   ├── routes/                endpoints
+│   ├── security/              JWT, passwords, permission checks
+│   └── notifications/         e-mail sending
+├── Dockerfile, docker-compose.yaml
 ├── pyproject.toml, poetry.lock
-└── pytest.ini, coveragerc, .flake8, .env.example
+└── .flake8, .env.example
 ```
 
-## Розробка без Docker
+## Development without Docker
 
 ```
 poetry install
-alembic upgrade head          # потрібна запущена база з DATABASE_URL у .env
-python -m src.test_fixture --groups-only   # групи користувачів (потрібні для реєстрації)
+alembic upgrade head          # needs a running database from DATABASE_URL in .env
+python -m src.test_fixture --groups-only   # user groups (required to register users)
 uvicorn src.main:app --reload
 ```
 
-Нова міграція після зміни моделей: `alembic revision --autogenerate -m "опис"`.
+To create a migration after changing the models: `alembic revision --autogenerate -m "description"`.
 
+## Code quality
 
 ```
-
+poetry run black --check .
+poetry run flake8 .
+poetry run mypy src
+```
 
 ## CI/CD
 
 GitHub Actions (`.github/workflows/ci.yml`):
 
-- на кожен pull request і push у `main`: `black`, `flake8`, `mypy` і тести з покриттям (звіт зберігається як артефакт);
-- після успішного злиття в `main` застосунок розгортається на AWS EC2 по SSH (`git pull` і `docker compose up -d --build`).
+- on every pull request and every push to `main`: `black`, `flake8` and `mypy`;
+- after a successful merge into `main`, the app is deployed to AWS EC2 over SSH (`git pull` and
+  `docker compose up -d --build`).
 
-Для розгортання потрібні секрети репозиторію `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`. На сервері мають бути Docker,
-склонований репозиторій у `~/online-cinema` і файл `.env` із робочими значеннями. На сервері не відкривай назовні
-порти бази даних, Redis і MinIO.
+Deployment needs the repository secrets `EC2_HOST`, `EC2_USER` and `EC2_SSH_KEY`. The server must have Docker, the
+repository cloned into `~/online-cinema`, and a `.env` file with production values. Do not expose the database, Redis
+and MinIO ports to the internet.
 
-## Ключові рішення
+## Key decisions
 
-- Access- і refresh-токени підписуються різними ключами. Refresh-токени зберігаються в базі, тому вихід їх
-  справді відкликає. У кожного токена є унікальний `jti`.
-- Відповіді на вхід, повторну активацію та скидання пароля однакові для існуючої й неіснуючої пошти.
-- Вебхук Stripe перевіряє підпис і вік запиту, а повторна доставка події нічого не змінює.
-- Позиції замовлення зберігають ціну на момент замовлення (`price_at_order`).
-- Лист ставиться в чергу тільки після коміту, а недоступна черга не ламає реєстрацію чи вебхук.
+- Access and refresh tokens are signed with different keys. Refresh tokens are stored in the database, so logout
+  really revokes them. Every token has a unique `jti`.
+- Login, resending the activation link and password reset give the same answer for a known and an unknown e-mail.
+- The Stripe webhook verifies the signature and the age of the request, and a repeated event changes nothing.
+- Order items keep the price at order time (`price_at_order`).
+- E-mails are queued only after the database commit, and an unavailable queue does not break registration or the
+  webhook.
+- The cart is emptied only after the payment succeeds (the Stripe webhook removes the paid movies), as in the
+  assignment. Until then it still lists the movies of a pending order, and the pending-order check prevents ordering
+  them twice.
 
+## Limitations
+
+- Not implemented: a user profile with avatar upload (MinIO runs in Compose, but the code does not use it yet) and
+  region-locked movies.
+- There is no frontend: the links in e-mails point to `ACTIVATION_URL` and `PASSWORD_RESET_URL` with the parameters
+  `?email=...&token=...`. The token from the link is passed to `POST /accounts/activate/` and
+  `POST /accounts/password-reset/complete/`.
+- MailHog only catches e-mails, and refunds are issued by a moderator, not by the user.
