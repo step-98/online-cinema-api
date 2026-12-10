@@ -298,3 +298,8 @@ def downgrade() -> None:
     op.drop_table('directors')
     op.drop_table('certifications')
     # ### end Alembic commands ###
+
+    # PostgreSQL keeps enum types after their tables are dropped, which made a repeated
+    # upgrade fail with "type already exists". Drop them here so the migration can be re-applied.
+    for enum_name in ("genderenum", "orderstatusenum", "paymentstatusenum", "usergroupenum"):
+        op.execute(f"DROP TYPE IF EXISTS {enum_name}")
