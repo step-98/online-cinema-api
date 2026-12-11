@@ -1,11 +1,15 @@
+import logging
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
+import stripe
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from src import stripe_gateway
+from src.config import Settings, get_settings
 from src.database import get_db
 from src.models.accounts import UserGroupEnum, UserModel
 from src.models.cart import CartItemModel, CartModel
@@ -15,6 +19,7 @@ from src.schemas.orders import OrderCreatedSchema, OrderSchema
 from src.security.dependencies import get_current_user, require_group
 
 router = APIRouter(prefix="/orders", tags=["orders"])
+logger = logging.getLogger(__name__)
 
 _ORDER_OPTIONS = selectinload(OrderModel.items).selectinload(OrderItemModel.movie)
 
@@ -161,18 +166,21 @@ async def list_all_orders(
     "/{order_id}/cancel/",
     response_model=MessageResponseSchema,
     summary="Cancel an Order",
-    description="Only a pending order can be canceled. A paid order needs a refund request.",
+    description="Only a pending order can be canceled. A paid order needs a refund request. "
+    "The payment page of the order, if one was opened, is closed first.",
     responses={
         400: {"description": "The order is already paid or already canceled."},
         404: {"description": "Order not found."},
+        502: {"description": "The payment page could not be closed, so the order was not canceled."},
     },
 )
 async def cancel_order(
     order_id: int,
     user: UserModel = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponseSchema:
-    order = await db.get(OrderModel, order_id)
+    order = await db.scalar(select(OrderModel).where(OrderModel.id == order_id).with_for_update())
     if order is None or order.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Order not found.")
     if order.status == OrderStatusEnum.PAID:
@@ -182,6 +190,18 @@ async def cancel_order(
         )
     if order.status == OrderStatusEnum.CANCELED:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="The order is already canceled.")
+
+    if order.checkout_session_id:
+        try:
+            await stripe_gateway.expire_checkout_session(settings, order.checkout_session_id)
+        except stripe.InvalidRequestError:
+            pass
+        except stripe.StripeError as error:
+            logger.error("Could not expire the Stripe session of order %s: %s", order.id, error)
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                detail="The payment service is unavailable, so the order was not canceled. Please try again later.",
+            ) from error
 
     order.status = OrderStatusEnum.CANCELED
     await db.commit()

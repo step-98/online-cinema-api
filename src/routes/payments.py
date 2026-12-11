@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 from datetime import date, datetime, time, timedelta, timezone
@@ -7,9 +6,11 @@ from decimal import Decimal
 import stripe
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from sqlalchemy.exc import SQLAlchemyError
+
+from src import stripe_gateway
 from src.config import Settings, get_settings
 from src.database import get_db
 from src.models.accounts import UserGroupEnum, UserModel
@@ -27,44 +28,19 @@ logger = logging.getLogger(__name__)
 _ORDER_OPTIONS = selectinload(OrderModel.items).selectinload(OrderItemModel.movie)
 
 
-def _to_cents(amount: Decimal) -> int:
-    return int((amount * 100).to_integral_value())
+async def _load_order(db: AsyncSession, order_id: int, *, lock: bool = False) -> OrderModel | None:
+    statement = select(OrderModel).where(OrderModel.id == order_id).options(_ORDER_OPTIONS)
+    if lock:
+        statement = statement.with_for_update()
+    return await db.scalar(statement)
 
 
-async def _create_checkout_session(settings: Settings, order: OrderModel):
-    return await asyncio.to_thread(
-        stripe.checkout.Session.create,
-        api_key=settings.STRIPE_SECRET_KEY,
-        mode="payment",
-        line_items=[
-            {
-                "quantity": 1,
-                "price_data": {
-                    "currency": settings.STRIPE_CURRENCY,
-                    "unit_amount": _to_cents(item.price_at_order),
-                    "product_data": {"name": item.movie.name},
-                },
-            }
-            for item in order.items
-        ],
-        success_url=settings.PAYMENT_SUCCESS_URL,
-        cancel_url=settings.PAYMENT_CANCEL_URL,
-        client_reference_id=str(order.id),
-        metadata={"order_id": str(order.id)},
+def _payment_service_unavailable(order_id: int, error: stripe.StripeError) -> HTTPException:
+    logger.error("Stripe call failed for order %s: %s", order_id, error)
+    return HTTPException(
+        status.HTTP_502_BAD_GATEWAY,
+        detail="The payment service is unavailable. Please try again later.",
     )
-
-
-async def _create_refund(settings: Settings, payment_intent_id: str):
-    return await asyncio.to_thread(
-        stripe.Refund.create,
-        api_key=settings.STRIPE_SECRET_KEY,
-        payment_intent=payment_intent_id,
-        idempotency_key=f"refund-{payment_intent_id}",
-    )
-
-
-async def _load_order(db: AsyncSession, order_id: int) -> OrderModel | None:
-    return await db.scalar(select(OrderModel).where(OrderModel.id == order_id).options(_ORDER_OPTIONS))
 
 
 def _new_payment(order: OrderModel, payment_status: PaymentStatusEnum, external_id: str) -> PaymentModel:
@@ -94,11 +70,13 @@ def _order_id_of(session: dict) -> int | None:
     "/orders/{order_id}/checkout/",
     response_model=CheckoutSessionSchema,
     summary="Pay for an Order (Stripe Checkout)",
-    description="Returns the Stripe page where the user pays. The order becomes paid only "
-    "after Stripe confirms the payment through the webhook.",
+    description="Returns the Stripe page where the user pays. An order has one payment page at a time: "
+    "asking again returns the same page while it is open, and a new one only after it has expired. "
+    "The order becomes paid only after Stripe confirms the payment through the webhook.",
     responses={
         400: {"description": "The order is not pending or has no movies left."},
         404: {"description": "Order not found."},
+        409: {"description": "The order has just been paid and the payment is being confirmed."},
         502: {"description": "The payment service is unavailable."},
     },
 )
@@ -108,7 +86,7 @@ async def create_checkout_session(
     settings: Settings = Depends(get_settings),
     db: AsyncSession = Depends(get_db),
 ) -> CheckoutSessionSchema:
-    order = await _load_order(db, order_id)
+    order = await _load_order(db, order_id, lock=True)
     if order is None or order.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Order not found.")
     if order.status != OrderStatusEnum.PENDING:
@@ -122,33 +100,71 @@ async def create_checkout_session(
             detail="This order has no movies left (they were removed from the catalog).",
         )
 
-    total = sum((item.price_at_order for item in order.items), Decimal("0"))
-    if order.total_amount != total:
-        order.total_amount = total
-        await db.commit()
+    if order.checkout_session_id:
+        try:
+            existing = await stripe_gateway.retrieve_checkout_session(settings, order.checkout_session_id)
+        except stripe.StripeError as error:
+            raise _payment_service_unavailable(order.id, error) from error
+        if existing.status == "open":
+            return CheckoutSessionSchema(checkout_url=existing.url, session_id=existing.id)
+        if existing.status == "complete":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail="This order has just been paid and the payment is being confirmed.",
+            )
+
+    order.total_amount = sum((item.price_at_order for item in order.items), Decimal("0"))
 
     try:
-        session = await _create_checkout_session(settings, order)
+        session = await stripe_gateway.create_checkout_session(
+            settings,
+            order,
+            idempotency_key=f"checkout-order-{order.id}-after-{order.checkout_session_id or 'none'}",
+        )
     except stripe.StripeError as error:
-        logger.error("Stripe checkout failed for order %s: %s", order.id, error)
-        raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY,
-            detail="The payment service is unavailable. Please try again later.",
-        ) from error
+        raise _payment_service_unavailable(order.id, error) from error
 
+    order.checkout_session_id = session.id
+    await db.commit()
     return CheckoutSessionSchema(checkout_url=session.url, session_id=session.id)
 
 
-async def _handle_paid(db: AsyncSession, session: dict) -> None:
+async def _refund_unapplied_payment(
+    db: AsyncSession, settings: Settings, order: OrderModel, payment_intent_id: str
+) -> None:
+    try:
+        await stripe_gateway.create_refund(settings, payment_intent_id)
+    except stripe.StripeError as error:
+        if getattr(error, "code", None) != "charge_already_refunded":
+            logger.error("Could not refund payment %s for order %s: %s", payment_intent_id, order.id, error)
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                detail="The payment could not be refunded yet; Stripe will deliver the event again.",
+            ) from error
+
+    db.add(_new_payment(order, PaymentStatusEnum.REFUNDED, payment_intent_id))
+    await db.commit()
+    logger.warning("Payment %s arrived for an order that is %s and was refunded", payment_intent_id, order.status.value)
+
+
+async def _handle_paid(db: AsyncSession, settings: Settings, session: dict) -> None:
     order_id = _order_id_of(session)
     if order_id is None:
         return
-    external_id = session.get("payment_intent") or session["id"]
-    if await _already_recorded(db, external_id):  # Stripe may deliver an event twice
+    payment_intent = session.get("payment_intent")
+    external_id = payment_intent or session["id"]
+    if await _already_recorded(db, external_id):
         return
 
     order = await _load_order(db, order_id)
-    if order is None or order.status == OrderStatusEnum.PAID:
+    if order is None:
+        return
+
+    if order.status != OrderStatusEnum.PENDING:
+        if payment_intent:
+            await _refund_unapplied_payment(db, settings, order, payment_intent)
+        else:
+            logger.error("Order %s is %s and was paid without a payment intent", order_id, order.status.value)
         return
 
     paid = Decimal(session["amount_total"]) / 100
@@ -213,7 +229,7 @@ async def stripe_webhook(
 
     session = event["data"]["object"]
     if event["type"] == "checkout.session.completed" and session.get("payment_status") == "paid":
-        await _handle_paid(db, session)
+        await _handle_paid(db, settings, session)
     elif event["type"] == "checkout.session.expired":
         await _handle_expired(db, session)
 
@@ -268,7 +284,8 @@ async def list_all_payments(
     response_model=PaymentSchema,
     summary="Refund a Payment (moderators)",
     description="Moderators and admins only. Refunds the payment in Stripe, marks it refunded "
-    "and cancels the order, so the user can buy the movies again.",
+    "and cancels the order, so the user can buy the movies again. Repeating the request is safe: "
+    "Stripe never refunds the same payment twice.",
     dependencies=[Depends(require_group(UserGroupEnum.MODERATOR))],
     responses={
         400: {"description": "Only a successful payment can be refunded."},
@@ -289,7 +306,7 @@ async def refund_payment(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Only a successful payment can be refunded.")
 
     try:
-        await _create_refund(settings, payment.external_payment_id)
+        await stripe_gateway.create_refund(settings, payment.external_payment_id)
     except stripe.StripeError as error:
         if getattr(error, "code", None) != "charge_already_refunded":
             logger.error("Stripe refund failed for payment %s: %s", payment.id, error)

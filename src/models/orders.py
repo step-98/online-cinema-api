@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, func
+from sqlalchemy import DateTime, Enum, ForeignKey, Numeric, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.database import Base
@@ -28,6 +28,7 @@ class OrderModel(Base):
         Enum(OrderStatusEnum), nullable=False, default=OrderStatusEnum.PENDING
     )
     total_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
+    checkout_session_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     items: Mapped[List["OrderItemModel"]] = relationship(
         "OrderItemModel",
