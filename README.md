@@ -11,12 +11,13 @@ with search and filters, a cart, orders and payments through Stripe.
 - **Catalog.** Pagination, filters (year, IMDb rating, genre), sorting (price, release year, popularity), and search by
   title, description, actor and director. Likes and dislikes, ratings from 1 to 10, favorites (with the same filters),
   comments with replies, comment likes, notifications about replies and likes, and a list of genres with movie counts.
-- **Moderator.** Create, update and delete movies; manage genres and stars. A movie that someone has purchased cannot
+- **Moderator.** Create, update and delete movies; manage genres and stars. A movie that is part of any order cannot
   be deleted.
 - **Cart and orders.** A purchased movie cannot be added to the cart or ordered again. The price is fixed when the
   order is placed. Only an unpaid order can be canceled.
-- **Payments.** Stripe Checkout, payment confirmation through a webhook (the signature is verified), payment history,
-  refunds by a moderator, and a confirmation e-mail.
+- **Payments.** Stripe Checkout with one payment page per order (reused while it is open, closed when the order is
+  canceled), payment confirmation through a webhook (the signature is verified), payment history, refunds by a
+  moderator, and a confirmation e-mail.
 - **Background jobs.** Celery with Redis: sending e-mails and hourly removal of expired activation tokens
   (`celery-beat`).
 - **API documentation.** Swagger UI, ReDoc and the OpenAPI schema are available only to authorized users.
@@ -24,7 +25,7 @@ with search and filters, a cart, orders and payments through Stripe.
 ## Tech stack
 
 Python 3.12, FastAPI, SQLAlchemy 2 (async) with asyncpg, PostgreSQL 16, Alembic, Celery + Redis, Stripe, Poetry,
-Docker Compose, black, flake8, mypy and GitHub Actions. Compose also starts MailHog (catches e-mails) and
+Docker Compose, pytest, black, flake8, mypy and GitHub Actions. Compose also starts MailHog (catches e-mails) and
 MinIO (S3 storage) for development.
 
 ## Quick start (Docker)
@@ -147,6 +148,7 @@ The full list of requests with examples is in Swagger UI (`/docs`) after signing
 │   ├── database.py            database connection
 │   ├── dates.py               UTC date helper
 │   ├── exceptions.py          domain errors
+│   ├── stripe_gateway.py      every call to the Stripe API
 │   ├── celery_app.py, tasks.py   Celery: e-mails and periodic cleanup
 │   ├── test_fixture.py        initial data: user groups, demo accounts, demo catalog
 │   ├── models/                database models
@@ -154,9 +156,10 @@ The full list of requests with examples is in Swagger UI (`/docs`) after signing
 │   ├── routes/                endpoints
 │   ├── security/              JWT, passwords, permission checks
 │   └── notifications/         e-mail sending
+├── tests/                     unit, integration, functional
 ├── Dockerfile, docker-compose.yaml
 ├── pyproject.toml, poetry.lock
-└── .flake8, .env.example
+└── pytest.ini, coveragerc, .flake8, .env.example
 ```
 
 ## Development without Docker
@@ -170,19 +173,26 @@ uvicorn src.main:app --reload
 
 To create a migration after changing the models: `alembic revision --autogenerate -m "description"`.
 
-## Code quality
+## Tests and code quality
 
 ```
+poetry run pytest                                       # all tests
+poetry run pytest --cov=src --cov-report=term-missing   # with coverage
 poetry run black --check .
 poetry run flake8 .
 poetry run mypy src
 ```
 
+The tests use a separate in-memory SQLite database, replace Stripe and e-mail, and need no running services (no Docker,
+no Redis). There are three levels: `tests/unit` (password rules, JWT, dates), `tests/integration` (endpoints together
+with the database) and `tests/functional` (one end-to-end scenario from registration to a paid movie).
+
 ## CI/CD
 
 GitHub Actions (`.github/workflows/ci.yml`):
 
-- on every pull request and every push to `main`: `black`, `flake8` and `mypy`;
+- on every pull request and every push to `main`: `black`, `flake8`, `mypy`, and the tests with coverage (the coverage
+  report is saved as an artifact);
 - after a successful merge into `main`, the app is deployed to AWS EC2 over SSH (`git pull` and
   `docker compose up -d --build`).
 
@@ -197,6 +207,11 @@ and MinIO ports to the internet.
 - Login, resending the activation link and password reset give the same answer for a known and an unknown e-mail.
 - The Stripe webhook verifies the signature and the age of the request, and a repeated event changes nothing.
 - Order items keep the price at order time (`price_at_order`).
+- An order has one Stripe Checkout Session at a time: its id is stored on the order and reused while the session is
+  open. Canceling an order expires the session, and a payment that still arrives for an order that is no longer
+  pending (canceled, or already paid) is refunded automatically and recorded as refunded.
+- Refunds are safe to repeat: the request to Stripe carries an idempotency key, and if recording the refund in the
+  database fails, repeating the request finishes it without refunding twice.
 - E-mails are queued only after the database commit, and an unavailable queue does not break registration or the
   webhook.
 - The cart is emptied only after the payment succeeds (the Stripe webhook removes the paid movies), as in the
