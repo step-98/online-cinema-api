@@ -18,8 +18,8 @@ with search and filters, a cart, orders and payments through Stripe.
 - **Payments.** Stripe Checkout with one payment page per order (reused while it is open, closed when the order is
   canceled), payment confirmation through a webhook (the signature is verified), payment history, refunds by a
   moderator, and a confirmation e-mail.
-- **Background jobs.** Celery with Redis: sending e-mails and hourly removal of expired activation tokens
-  (`celery-beat`).
+- **Background jobs.** Celery with Redis: sending e-mails, hourly removal of expired activation tokens, and a job
+  every 15 minutes that finishes refunds left half-done (`celery-beat`).
 - **API documentation.** Swagger UI, ReDoc and the OpenAPI schema are available only to authorized users.
 
 ## Tech stack
@@ -44,7 +44,7 @@ Docker Desktop must be running.
    The `web` container applies the migrations, creates the user groups and starts the server.
 3. Create the demo accounts and the demo catalog:
    ```
-   docker compose exec web python -m src.test_fixture
+   docker compose exec web python -m src.demo_data
    ```
 4. Open http://localhost:8000/docs and sign in with a demo account from the table below.
 
@@ -64,7 +64,7 @@ window, refresh the page or open it in a private window: browsers remember a can
 
 ## Demo data
 
-The script `src/test_fixture.py` creates three active accounts (one per role) and a catalog of 10 movies with genres,
+The script `src/demo_data.py` creates three active accounts (one per role) and a catalog of 10 movies with genres,
 stars and directors. Titles, years, runtimes and directors are real; ratings, vote counts and prices are illustrative.
 
 | Role | E-mail | Password |
@@ -75,8 +75,8 @@ stars and directors. Titles, years, runtimes and directors are real; ratings, vo
 
 - Without options the script creates everything (including the user groups). With `--groups-only` it creates only the
   user groups, which the app needs to register anyone: this is how the `web` container runs it on start.
-- Without Docker: `poetry run alembic upgrade head`, then `poetry run python -m src.test_fixture`.
-- Custom password: `docker compose exec -e DEMO_PASSWORD='MyStr0ng!Pass' web python -m src.test_fixture`
+- Without Docker: `poetry run alembic upgrade head`, then `poetry run python -m src.demo_data`.
+- Custom password: `docker compose exec -e DEMO_PASSWORD='MyStr0ng!Pass' web python -m src.demo_data`
   (at least 8 characters, upper and lower case, a digit and a special character from `@ $ ! % * ? & #`).
 - Running it again is safe: nothing is duplicated, the password is set again, and existing movies are left unchanged.
   To start from an empty database run `docker compose down -v` (this deletes **all** data), then
@@ -118,8 +118,8 @@ An example is in `.env.example`. The app does not start without these values:
 | `SECRET_KEY_ACCESS`, `SECRET_KEY_REFRESH` | token signing keys (different from each other, at least 32 characters) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe keys (any placeholder works if you do not try payments) |
 
-All other variables have defaults (token lifetimes, currency, Redis and mail addresses, links used in e-mails and so
-on). The full list is in `src/config.py`.
+All other variables have defaults (token lifetimes, currency, Redis and mail addresses, links used in e-mails, the
+password hashing cost `BCRYPT_ROUNDS` and so on). The full list is in `src/config.py`.
 
 ## API
 
@@ -149,8 +149,9 @@ The full list of requests with examples is in Swagger UI (`/docs`) after signing
 │   ├── dates.py               UTC date helper
 │   ├── exceptions.py          domain errors
 │   ├── stripe_gateway.py      every call to the Stripe API
+│   ├── refunds.py             finishing a refund (used by the endpoint and the scheduled job)
 │   ├── celery_app.py, tasks.py   Celery: e-mails and periodic cleanup
-│   ├── test_fixture.py        initial data: user groups, demo accounts, demo catalog
+│   ├── demo_data.py        initial data: user groups, demo accounts, demo catalog
 │   ├── models/                database models
 │   ├── schemas/               request and response schemas
 │   ├── routes/                endpoints
@@ -167,7 +168,7 @@ The full list of requests with examples is in Swagger UI (`/docs`) after signing
 ```
 poetry install
 alembic upgrade head          # needs a running database from DATABASE_URL in .env
-python -m src.test_fixture --groups-only   # user groups (required to register users)
+python -m src.demo_data --groups-only   # user groups (required to register users)
 uvicorn src.main:app --reload
 ```
 
@@ -209,9 +210,11 @@ and MinIO ports to the internet.
 - Order items keep the price at order time (`price_at_order`).
 - An order has one Stripe Checkout Session at a time: its id is stored on the order and reused while the session is
   open. Canceling an order expires the session, and a payment that still arrives for an order that is no longer
-  pending (canceled, or already paid) is refunded automatically and recorded as refunded.
-- Refunds are safe to repeat: the request to Stripe carries an idempotency key, and if recording the refund in the
-  database fails, repeating the request finishes it without refunding twice.
+  pending (canceled, or already paid) is refunded automatically and recorded as refunded. The same happens when the
+  amount paid is not the order total; then the order is canceled too, and its movies stay in the cart.
+- A refund is recorded before Stripe is asked (the payment becomes `refund_pending`) and carries an idempotency key.
+  If anything fails halfway, repeating the request or the scheduled job finishes it: the money is never returned
+  twice, and a payment never looks successful when its money may already be back.
 - E-mails are queued only after the database commit, and an unavailable queue does not break registration or the
   webhook.
 - The cart is emptied only after the payment succeeds (the Stripe webhook removes the paid movies), as in the
