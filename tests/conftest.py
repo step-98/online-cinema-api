@@ -8,6 +8,7 @@ os.environ.update(
         "STRIPE_SECRET_KEY": "sk_test_dummy",
         "STRIPE_WEBHOOK_SECRET": "whsec_test",
         "STRIPE_CURRENCY": "usd",
+        "BCRYPT_ROUNDS": "4",
     }
 )
 

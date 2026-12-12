@@ -78,7 +78,7 @@ async def test_checkout_fails_cleanly_when_stripe_cannot_be_asked_about_the_old_
     r = await checkout(client, user, pending_order["id"])
 
     assert r.status_code == 502
-    assert len(stripe_mock["checkout"]) == 1  # no second session was created behind our back
+    assert len(stripe_mock["checkout"]) == 1
 
 
 async def test_canceling_an_order_expires_its_open_session(client, pending_order, user, stripe_mock):
@@ -88,7 +88,7 @@ async def test_canceling_an_order_expires_its_open_session(client, pending_order
 
     assert r.status_code == 200
     assert stripe_mock["expire"] == [session_id]
-    assert stripe_mock["sessions"][session_id].status == "expired"  # the payment link no longer works
+    assert stripe_mock["sessions"][session_id].status == "expired"
     assert await order_status(client, user, pending_order["id"]) == "canceled"
 
 
@@ -129,10 +129,10 @@ async def test_a_payment_for_a_canceled_order_is_refunded(client, pending_order,
 
     assert r.status_code == 200
     assert stripe_mock["refund"] == ["pi_late"]
-    assert await order_status(client, user, pending_order["id"]) == "canceled"  # the order is not revived
+    assert await order_status(client, user, pending_order["id"]) == "canceled"
     assert await payment_statuses(client, user) == ["refunded"]
 
-    await webhook(client, pending_order["id"], "pi_late")  # Stripe delivers the event a second time
+    await webhook(client, pending_order["id"], "pi_late")
     assert stripe_mock["refund"] == ["pi_late"]
     assert await payment_statuses(client, user) == ["refunded"]
 
@@ -143,7 +143,7 @@ async def test_a_failed_refund_makes_stripe_deliver_the_event_again(client, pend
 
     failed = await webhook(client, pending_order["id"], "pi_late")
 
-    assert failed.status_code == 502  # an error answer is what makes Stripe try again
+    assert failed.status_code == 502
     assert await payment_statuses(client, user) == []
 
     del stripe_mock["fail"]["refund"]

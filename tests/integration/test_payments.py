@@ -1,3 +1,7 @@
+from decimal import Decimal
+
+import stripe
+
 from tests.helpers import paid_event, signed_webhook
 
 
@@ -67,11 +71,32 @@ async def test_a_replayed_webhook_changes_nothing(client, pending_order, user, o
     assert outbox == []
 
 
-async def test_a_payment_of_the_wrong_amount_is_ignored(client, pending_order, user):
-    await client.post("/payments/webhook/", **signed_webhook(paid_event(pending_order["id"], 1)))
+async def test_a_payment_of_the_wrong_amount_is_refunded(client, pending_order, user, stripe_mock):
+    r = await client.post("/payments/webhook/", **signed_webhook(paid_event(pending_order["id"], 1, "pi_wrong")))
 
+    assert r.status_code == 200
+    assert stripe_mock["refund"] == ["pi_wrong"]
+    assert (await client.get("/orders/", headers=user.headers)).json()[0]["status"] == "canceled"
+    payments = (await client.get("/payments/", headers=user.headers)).json()
+    assert [(p["status"], Decimal(str(p["amount"]))) for p in payments] == [("refunded", Decimal("0.01"))]
+    assert len((await client.get("/cart/", headers=user.headers)).json()["items"]) == 2
+
+
+async def test_a_wrong_amount_that_cannot_be_refunded_yet_is_retried_by_stripe(
+    client, pending_order, user, stripe_mock
+):
+    event = signed_webhook(paid_event(pending_order["id"], 1, "pi_wrong"))
+    stripe_mock["fail"]["refund"] = stripe.APIConnectionError("Stripe is down")
+
+    failed = await client.post("/payments/webhook/", **event)
+
+    assert failed.status_code == 502
     assert (await client.get("/orders/", headers=user.headers)).json()[0]["status"] == "pending"
     assert (await client.get("/payments/", headers=user.headers)).json() == []
+
+    del stripe_mock["fail"]["refund"]
+    assert (await client.post("/payments/webhook/", **event)).status_code == 200
+    assert stripe_mock["refund"] == ["pi_wrong"]
 
 
 async def test_a_moderator_can_refund_a_payment(client, pending_order, user, moderator, stripe_mock):

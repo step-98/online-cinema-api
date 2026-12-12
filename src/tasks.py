@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import cast
+from typing import cast, Any
 from urllib.parse import urlencode
 
 from celery import Task
@@ -20,7 +20,11 @@ from src.refunds import finish_refund
 
 logger = logging.getLogger(__name__)
 
-_EMAIL_TASK = {"autoretry_for": (OSError,), "retry_backoff": True, "max_retries": 3}
+_EMAIL_TASK: dict[str, Any] = {
+    "autoretry_for": (OSError,),
+    "retry_backoff": True,
+    "max_retries": 3,
+}
 
 
 def queue_task(task: Task, *args: object) -> None:
