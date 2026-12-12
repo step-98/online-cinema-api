@@ -35,6 +35,10 @@ class DemoMovie(TypedDict):
     description: str
 
 
+# Chosen so that the catalog features have something to show:
+# three movies from 1994, Al Pacino in two movies, prices from 4.99 to 12.99,
+# genres that overlap, and three different certifications.
+# fmt: off  (keep the data compact and easy to read)
 DEMO_MOVIES: list[DemoMovie] = [
     {
         "name": "The Shawshank Redemption",
@@ -167,11 +171,13 @@ DEMO_MOVIES: list[DemoMovie] = [
         "description": "A shy waitress in Paris secretly sets out to improve the lives of those around her.",
     },
 ]
+# fmt: on
 
 NamedModel = TypeVar("NamedModel", GenreModel, StarModel, DirectorModel, CertificationModel)
 
 
 async def seed_user_groups(session: AsyncSession) -> None:
+    """Create any missing user groups. Safe to run any number of times."""
     result = await session.execute(select(UserGroupModel.name))
     existing = set(result.scalars().all())
 
@@ -183,7 +189,7 @@ async def seed_user_groups(session: AsyncSession) -> None:
 
 
 async def seed_demo_users(session: AsyncSession) -> None:
-    await seed_user_groups(session)
+    await seed_user_groups(session)  # the groups must exist before the users
 
     for email, group in DEMO_USERS.items():
         group_id = (await session.execute(select(UserGroupModel.id).where(UserGroupModel.name == group))).scalar_one()
@@ -192,8 +198,8 @@ async def seed_demo_users(session: AsyncSession) -> None:
             user = UserModel.create(email=email, raw_password=DEMO_PASSWORD, group_id=group_id)
             session.add(user)
         else:
-            user.password = DEMO_PASSWORD
-        user.is_active = True
+            user.password = DEMO_PASSWORD  # validated and hashed by the model
+        user.is_active = True  # no activation e-mail is needed for a demo account
         user.group_id = group_id
 
     await session.commit()
@@ -206,11 +212,12 @@ async def _get_or_create(session: AsyncSession, model: type[NamedModel], names: 
         if name not in by_name:
             by_name[name] = model(name=name)
             session.add(by_name[name])
-    await session.flush()
+    await session.flush()  # so the next movie finds what this one has just created
     return [by_name[name] for name in names]
 
 
 async def seed_demo_movies(session: AsyncSession) -> int:
+    """Adds the demo movies that are not in the catalog yet and returns how many were added."""
     created = 0
     for data in DEMO_MOVIES:
         exists = await session.scalar(
@@ -219,7 +226,7 @@ async def seed_demo_movies(session: AsyncSession) -> int:
             )
         )
         if exists is not None:
-            continue
+            continue  # already there (maybe edited by a moderator): leave it alone
 
         (certification,) = await _get_or_create(session, CertificationModel, [data["certification"]])
         session.add(

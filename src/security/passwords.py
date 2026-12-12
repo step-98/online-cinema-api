@@ -1,6 +1,8 @@
 from passlib.context import CryptContext
+from src.config import get_settings
 
-pwd_context = CryptContext(schemes=["bcrypt"], bcrypt__rounds=14, deprecated="auto")
+
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=get_settings().BCRYPT_ROUNDS)
 
 
 def hash_password(password: str) -> str:

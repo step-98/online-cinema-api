@@ -1,4 +1,4 @@
-from src.test_fixture import DEMO_MOVIES, DEMO_PASSWORD, DEMO_USERS, seed_demo_movies, seed_demo_users
+from src.demo_data import DEMO_MOVIES, DEMO_PASSWORD, DEMO_USERS, seed_demo_movies, seed_demo_users
 
 
 async def load_demo_data(session_factory) -> int:

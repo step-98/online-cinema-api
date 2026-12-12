@@ -17,6 +17,7 @@ from src.models.accounts import UserGroupEnum, UserModel
 from src.models.cart import CartItemModel, CartModel
 from src.models.orders import OrderItemModel, OrderModel, OrderStatusEnum
 from src.models.payments import PaymentItemModel, PaymentModel, PaymentStatusEnum
+from src.refunds import finish_refund
 from src.schemas.accounts import MessageResponseSchema
 from src.schemas.payments import CheckoutSessionSchema, PaymentSchema
 from src.security.dependencies import get_current_user, require_group
@@ -43,12 +44,14 @@ def _payment_service_unavailable(order_id: int, error: stripe.StripeError) -> HT
     )
 
 
-def _new_payment(order: OrderModel, payment_status: PaymentStatusEnum, external_id: str) -> PaymentModel:
+def _new_payment(
+    order: OrderModel, payment_status: PaymentStatusEnum, external_id: str, amount: Decimal | None = None
+) -> PaymentModel:
     return PaymentModel(
         user_id=order.user_id,
         order_id=order.id,
         status=payment_status,
-        amount=order.total_amount,
+        amount=order.total_amount if amount is None else amount,
         external_payment_id=external_id,
         items=[PaymentItemModel(order_item_id=item.id, price_at_payment=item.price_at_order) for item in order.items],
     )
@@ -87,6 +90,7 @@ async def create_checkout_session(
     db: AsyncSession = Depends(get_db),
 ) -> CheckoutSessionSchema:
     order = await _load_order(db, order_id, lock=True)
+    # Someone else's order looks the same as a missing one.
     if order is None or order.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Order not found.")
     if order.status != OrderStatusEnum.PENDING:
@@ -130,7 +134,7 @@ async def create_checkout_session(
 
 
 async def _refund_unapplied_payment(
-    db: AsyncSession, settings: Settings, order: OrderModel, payment_intent_id: str
+    db: AsyncSession, settings: Settings, order: OrderModel, payment_intent_id: str, paid: Decimal
 ) -> None:
     try:
         await stripe_gateway.create_refund(settings, payment_intent_id)
@@ -142,9 +146,11 @@ async def _refund_unapplied_payment(
                 detail="The payment could not be refunded yet; Stripe will deliver the event again.",
             ) from error
 
-    db.add(_new_payment(order, PaymentStatusEnum.REFUNDED, payment_intent_id))
+    db.add(_new_payment(order, PaymentStatusEnum.REFUNDED, payment_intent_id, amount=paid))
     await db.commit()
-    logger.warning("Payment %s arrived for an order that is %s and was refunded", payment_intent_id, order.status.value)
+    logger.warning(
+        "Payment %s of %s for order %s was refunded: it could not be applied", payment_intent_id, paid, order.id
+    )
 
 
 async def _handle_paid(db: AsyncSession, settings: Settings, session: dict) -> None:
@@ -160,16 +166,14 @@ async def _handle_paid(db: AsyncSession, settings: Settings, session: dict) -> N
     if order is None:
         return
 
-    if order.status != OrderStatusEnum.PENDING:
-        if payment_intent:
-            await _refund_unapplied_payment(db, settings, order, payment_intent)
-        else:
-            logger.error("Order %s is %s and was paid without a payment intent", order_id, order.status.value)
-        return
-
     paid = Decimal(session["amount_total"]) / 100
-    if paid != order.total_amount:
-        logger.error("Order %s: paid %s but the order total is %s", order_id, paid, order.total_amount)
+    if order.status != OrderStatusEnum.PENDING or paid != order.total_amount:
+        if not payment_intent:
+            logger.error("Order %s: a payment that cannot be applied came without a payment intent", order_id)
+            return
+        if order.status == OrderStatusEnum.PENDING:
+            order.status = OrderStatusEnum.CANCELED
+        await _refund_unapplied_payment(db, settings, order, payment_intent, paid)
         return
 
     db.add(_new_payment(order, PaymentStatusEnum.SUCCESSFUL, external_id))
@@ -284,14 +288,16 @@ async def list_all_payments(
     response_model=PaymentSchema,
     summary="Refund a Payment (moderators)",
     description="Moderators and admins only. Refunds the payment in Stripe, marks it refunded "
-    "and cancels the order, so the user can buy the movies again. Repeating the request is safe: "
-    "Stripe never refunds the same payment twice.",
+    "and cancels the order, so the user can buy the movies again. The attempt is recorded first (the payment "
+    "becomes refund_pending), so a failure halfway is never lost: repeating the request finishes it, and Stripe "
+    "never refunds the same payment twice. A scheduled job also finishes refunds left pending.",
     dependencies=[Depends(require_group(UserGroupEnum.MODERATOR))],
     responses={
-        400: {"description": "Only a successful payment can be refunded."},
+        400: {"description": "Only a successful payment, or one whose refund is pending, can be refunded."},
         403: {"description": "Not enough permissions."},
         404: {"description": "Payment not found."},
-        502: {"description": "The payment service is unavailable."},
+        500: {"description": "The refund was issued in Stripe but could not be recorded; repeat the request."},
+        502: {"description": "The payment service is unavailable; the refund stays pending, repeat the request."},
     },
 )
 async def refund_payment(
@@ -302,25 +308,25 @@ async def refund_payment(
     payment = await db.get(PaymentModel, payment_id)
     if payment is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Payment not found.")
-    if payment.status != PaymentStatusEnum.SUCCESSFUL or not payment.external_payment_id:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Only a successful payment can be refunded.")
+    refundable = (PaymentStatusEnum.SUCCESSFUL, PaymentStatusEnum.REFUND_PENDING)
+    if payment.status not in refundable or not payment.external_payment_id:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            detail="Only a successful payment, or one whose refund is pending, can be refunded.",
+        )
 
-    try:
-        await stripe_gateway.create_refund(settings, payment.external_payment_id)
-    except stripe.StripeError as error:
-        if getattr(error, "code", None) != "charge_already_refunded":
-            logger.error("Stripe refund failed for payment %s: %s", payment.id, error)
-            raise HTTPException(
-                status.HTTP_502_BAD_GATEWAY,
-                detail="The payment service is unavailable. Please try again later.",
-            ) from error
-
-    payment.status = PaymentStatusEnum.REFUNDED
-    order = await db.get(OrderModel, payment.order_id)
-    if order is not None:
-        order.status = OrderStatusEnum.CANCELED
-    try:
+    if payment.status == PaymentStatusEnum.SUCCESSFUL:
+        payment.status = PaymentStatusEnum.REFUND_PENDING
         await db.commit()
+
+    try:
+        await finish_refund(db, settings, payment)
+    except stripe.StripeError as error:
+        logger.error("Stripe refund failed for payment %s: %s", payment_id, error)
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            detail="The payment service is unavailable. The refund is pending: please repeat the request later.",
+        ) from error
     except SQLAlchemyError as error:
         await db.rollback()
         logger.error("Payment %s was refunded in Stripe but the refund could not be recorded: %s", payment_id, error)

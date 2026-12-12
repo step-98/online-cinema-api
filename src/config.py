@@ -16,10 +16,11 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
+    BCRYPT_ROUNDS: int = Field(default=14, ge=4, le=31)
+
     STRIPE_SECRET_KEY: str
     STRIPE_WEBHOOK_SECRET: str
     STRIPE_CURRENCY: str = "usd"
-    # Where Stripe sends the user after paying or leaving the payment page.
     PAYMENT_SUCCESS_URL: str = "http://localhost:8000/docs"
     PAYMENT_CANCEL_URL: str = "http://localhost:8000/docs"
 

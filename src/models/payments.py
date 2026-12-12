@@ -12,6 +12,7 @@ from src.database import Base
 class PaymentStatusEnum(str, enum.Enum):
     SUCCESSFUL = "successful"
     CANCELED = "canceled"
+    REFUND_PENDING = "refund_pending"
     REFUNDED = "refunded"
 
 
@@ -23,7 +24,7 @@ class PaymentModel(Base):
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     status: Mapped[PaymentStatusEnum] = mapped_column(
-        Enum(PaymentStatusEnum), nullable=False, default=PaymentStatusEnum.CANCELED
+        Enum(PaymentStatusEnum), nullable=False, default=PaymentStatusEnum.SUCCESSFUL
     )
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     external_payment_id: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True)

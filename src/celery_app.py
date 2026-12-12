@@ -14,5 +14,9 @@ celery_app.conf.update(
             "task": "src.tasks.delete_expired_activation_tokens",
             "schedule": 3600.0,
         },
+        "reconcile-pending-refunds": {
+            "task": "src.tasks.reconcile_pending_refunds",
+            "schedule": 900.0,
+        },
     },
 )

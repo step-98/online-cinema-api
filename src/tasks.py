@@ -1,29 +1,26 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import cast, TypedDict
+from typing import cast
 from urllib.parse import urlencode
 
 from celery import Task
-from sqlalchemy import delete
+import stripe
+from sqlalchemy import delete, select
 from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.celery_app import celery_app
 from src.config import get_settings
 from src.database import engine, get_db_contextmanager
 from src.models.accounts import ActivationTokenModel
+from src.models.payments import PaymentModel, PaymentStatusEnum
 from src.notifications.email import send_email
+from src.refunds import finish_refund
 
 logger = logging.getLogger(__name__)
 
-
-class EmailTaskOptions(TypedDict):
-    autoretry_for: tuple[type[Exception], ...]
-    retry_backoff: bool
-    max_retries: int
-
-
-_EMAIL_TASK: EmailTaskOptions = {"autoretry_for": (OSError,), "retry_backoff": True, "max_retries": 3}
+_EMAIL_TASK = {"autoretry_for": (OSError,), "retry_backoff": True, "max_retries": 3}
 
 
 def queue_task(task: Task, *args: object) -> None:
@@ -94,3 +91,36 @@ def delete_expired_activation_tokens() -> int:
     deleted = asyncio.run(_delete_expired_activation_tokens())
     logger.info("Deleted %s expired activation tokens", deleted)
     return deleted
+
+
+async def _reconcile_pending_refunds() -> int:
+    settings = get_settings()
+    finished = 0
+    try:
+        async with get_db_contextmanager() as session:
+            pending_ids = list(
+                await session.scalars(
+                    select(PaymentModel.id).where(PaymentModel.status == PaymentStatusEnum.REFUND_PENDING)
+                )
+            )
+        for payment_id in pending_ids:
+            async with get_db_contextmanager() as session:
+                payment = await session.get(PaymentModel, payment_id)
+                if payment is None or payment.status != PaymentStatusEnum.REFUND_PENDING:
+                    continue
+                try:
+                    await finish_refund(session, settings, payment)
+                    finished += 1
+                except (stripe.StripeError, SQLAlchemyError) as error:
+                    await session.rollback()
+                    logger.error("Could not finish the refund of payment %s: %s", payment_id, error)
+    finally:
+        await engine.dispose()
+    return finished
+
+
+@celery_app.task(name="src.tasks.reconcile_pending_refunds")
+def reconcile_pending_refunds() -> int:
+    finished = asyncio.run(_reconcile_pending_refunds())
+    logger.info("Finished %s pending refund(s)", finished)
+    return finished
